@@ -3,12 +3,14 @@ export function run(input) {
   const a = tokenize(input.old);
   const b = tokenize(input.new);
   const n = a.length, m = b.length;
+  const bareA = n > 0 && !input.old.endsWith('\n');
+  const bareB = m > 0 && !input.new.endsWith('\n');
   // intern lines to integer ids (shared map): search then compares ints, not strings
   const map = new Map();
   let nid = 0;
   const ai = new Int32Array(n), bi = new Int32Array(m);
-  for (let i = 0; i < n; i++) { let id = map.get(a[i]); if (id === undefined) { id = nid++; map.set(a[i], id); } ai[i] = id; }
-  for (let i = 0; i < m; i++) { let id = map.get(b[i]); if (id === undefined) { id = nid++; map.set(b[i], id); } bi[i] = id; }
+  for (let i = 0; i < n; i++) { let id = map.get(a[i]); if (id === undefined) { id = nid++; map.set(a[i], id); } ai[i] = id * 2 + (i < n - 1 || !bareA ? 1 : 0); }
+  for (let i = 0; i < m; i++) { let id = map.get(b[i]); if (id === undefined) { id = nid++; map.set(b[i], id); } bi[i] = id * 2 + (i < m - 1 || !bareB ? 1 : 0); }
   let prefix = 0;
   while (prefix < n && prefix < m && ai[prefix] === bi[prefix]) prefix++;
   let suffix = 0;
@@ -16,22 +18,19 @@ export function run(input) {
   const runs = editRuns(ai.subarray(prefix, n - suffix), bi.subarray(prefix, m - suffix));
   if (prefix > 0) runs.unshift({ kind: '=', count: prefix });
   if (suffix > 0) runs.push({ kind: '=', count: suffix });
-  return patch(a, b, runs);
+  return patch(a, b, runs, bareA, bareB);
 }
 function tokenize(text) {
   const parts = text.split('\n');
-  const lines = new Array(parts.length);
-  const last = parts.length - 1;
-  for (let i = 0; i < last; i++) lines[i] = parts[i] + '\n';
-  if (parts[last] !== '') lines[last] = parts[last]; else lines.length = last;
-  return lines;
+  if (parts[parts.length - 1] === '') parts.pop();
+  return parts;
 }
 function editRuns(a, b) {
   const N = a.length, M = b.length;
   if (N === 0 && M === 0) return [];
   const maxD = N + M;
   // flat snapshot buffer: row d occupies starts[d] .. starts[d]+d (only k with k+d even, stored compactly)
-  let buf = new Int32Array(1 << 20);
+  let buf = new Int32Array(1 << 23);
   let bufLen = 0;
   const starts = [];
   const ensure = (need) => { if (bufLen + need > buf.length) { const nb = new Int32Array(buf.length * 2); nb.set(buf); buf = nb; } };
@@ -40,50 +39,30 @@ function editRuns(a, b) {
   ensure(1); buf[bufLen] = x; starts.push(bufLen); bufLen += 1;
   if (x >= N && x >= M) return [{ kind: '=', count: x }];
   let D = -1, kf = 0;
-  for (let d = 1; d <= maxD; d++) {
+  outer: for (let d = 1; d <= maxD; d++) {
     const start = bufLen;
     ensure(d + 1);
     const prevStart = starts[d - 1];
-    let idxAd = 0, idxRm = -1;
-    let done = false;
-    for (let k = -d; k <= d; k += 4, idxAd += 2, idxRm += 2) {
-      {
-        const rm = idxRm >= 0 ? buf[prevStart + idxRm] : -1;
-        const ad = idxAd <= d - 1 ? buf[prevStart + idxAd] : -1;
-        const canR = rm >= 0 && rm < N;
-        const canA = ad >= 0 && (ad - k) <= M;
-        if (!canR && !canA) { buf[bufLen++] = -1; }
-        else {
-          const byD = canR ? rm + 1 : -2;
-          const byI = canA ? ad : -2;
-          let xx = byD >= byI ? byD : byI;
-          let y = xx - k;
-          while (xx < N && y < M && a[xx] === b[y]) { xx++; y++; }
-          buf[bufLen++] = xx;
-          if (xx >= N && y >= M) { D = d; kf = k; done = true; }
-        }
+    for (let i = 0; i <= d; i++) {
+      const k = -d + (i << 1);
+      const rm = i > 0 ? buf[prevStart + i - 1] : -1;
+      const ad = i < d ? buf[prevStart + i] : -1;
+      let xx;
+      if (rm < 0 || rm >= N) {
+        if (ad < 0 || ad - k > M) { buf[bufLen++] = -1; continue; }
+        xx = ad;
+      } else if (ad < 0 || ad - k > M) {
+        xx = rm + 1;
+      } else {
+        const byD = rm + 1;
+        xx = byD >= ad ? byD : ad;
       }
-      if (done) break;
-      const k2 = k + 2;
-      if (k2 <= d) {
-        const rm = idxRm + 1 >= 0 ? buf[prevStart + idxRm + 1] : -1;
-        const ad = idxAd + 1 <= d - 1 ? buf[prevStart + idxAd + 1] : -1;
-        const canR = rm >= 0 && rm < N;
-        const canA = ad >= 0 && (ad - k2) <= M;
-        if (!canR && !canA) { buf[bufLen++] = -1; }
-        else {
-          const byD = canR ? rm + 1 : -2;
-          const byI = canA ? ad : -2;
-          let xx = byD >= byI ? byD : byI;
-          let y = xx - k2;
-          while (xx < N && y < M && a[xx] === b[y]) { xx++; y++; }
-          buf[bufLen++] = xx;
-          if (xx >= N && y >= M) { D = d; kf = k2; done = true; }
-        }
-      }
+      let y = xx - k;
+      while (xx < N && y < M && a[xx] === b[y]) { xx++; y++; }
+      buf[bufLen++] = xx;
+      if (xx >= N && y >= M) { D = d; kf = k; break outer; }
     }
     starts.push(start);
-    if (done) break;
   }
   // traceback: runs in reverse
   const rev = [];
@@ -116,11 +95,11 @@ function editRuns(a, b) {
   return runs;
 }
 const CONTEXT = 3;
-function written(out, op, line) {
-  if (line.endsWith('\n')) { out.push(op, line); }
-  else { out.push(op, line, '\n%\n'); }
+function written(out, op, part, hasNL) {
+  if (hasNL) out.push(op, part, '\n');
+  else out.push(op, part, '\n%\n');
 }
-function patch(a, b, runs) {
+function patch(a, b, runs, bareA, bareB) {
   const n = a.length, m = b.length;
   const changes = [];
   let o = 0, p = 0, deleted = 0, inserted = 0;
@@ -149,12 +128,12 @@ function patch(a, b, runs) {
     out.push(`@ ${oldStart + 1} ${oldEnd - oldStart} ${newStart + 1} ${newEnd - newStart}\n`);
     let at = oldStart;
     for (const c of h) {
-      for (; at < c.o; at++) written(out, '=', a[at]);
-      for (let i = 0; i < c.dels; i++) written(out, '-', a[c.o + i]);
-      for (let i = 0; i < c.ins; i++) written(out, '+', b[c.p + i]);
+      for (; at < c.o; at++) written(out, '=', a[at], at < n - 1 || !bareA);
+      for (let i = 0; i < c.dels; i++) written(out, '-', a[c.o + i], c.o + i < n - 1 || !bareA);
+      for (let i = 0; i < c.ins; i++) written(out, '+', b[c.p + i], c.p + i < m - 1 || !bareB);
       at = c.o + c.dels;
     }
-    for (; at < oldEnd; at++) written(out, '=', a[at]);
+    for (; at < oldEnd; at++) written(out, '=', a[at], at < n - 1 || !bareA);
   }
   return out.join('');
 }
